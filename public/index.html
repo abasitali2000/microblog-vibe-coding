@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Vibe — Feed</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Arial, sans-serif; margin: 2rem; }
+    form { margin-bottom: 1rem; }
+    input { margin-right: .5rem }
+    .post { border: 1px solid #ddd; padding: .75rem; margin-bottom: .5rem; border-radius: 6px }
+    .meta { color: #666; font-size: .9rem }
+    .replies { margin-left: 1.5rem; margin-top: .5rem }
+    .reply { border-left: 2px solid #eee; padding-left: .5rem; margin-bottom: .5rem }
+    #profile { display:none; }
+    .link { color: blue; cursor: pointer; text-decoration: underline }
+    .small { font-size: .9rem; color:#555 }
+  </style>
+</head>
+<body>
+  <h1>Vibe — Simple Feed</h1>
+
+  <section id="auth">
+    <h2>Login</h2>
+    <form id="loginForm">
+      <input id="username" placeholder="username" required />
+      <input id="password" type="password" placeholder="password" required />
+      <button type="submit">Login</button>
+    </form>
+    <div id="token"></div>
+  </section>
+
+  <section id="feed">
+    <h2>Feed</h2>
+    <div id="posts">Loading posts…</div>
+    <button id="refresh">Refresh</button>
+  </section>
+
+  <section id="profile">
+    <button id="backToFeed">Back to Feed</button>
+    <h2 id="profileTitle">User Profile</h2>
+    <div id="profileDetails"></div>
+    <h3>Posts</h3>
+    <div id="profilePosts"></div>
+  </section>
+
+  <script>
+    const loginForm = document.getElementById('loginForm')
+    const tokenDiv = document.getElementById('token')
+    const postsDiv = document.getElementById('posts')
+    const refreshBtn = document.getElementById('refresh')
+    const profileSection = document.getElementById('profile')
+    const feedSection = document.getElementById('feed')
+    const profileDetails = document.getElementById('profileDetails')
+    const profilePosts = document.getElementById('profilePosts')
+    const backToFeedBtn = document.getElementById('backToFeed')
+
+    // add create post UI
+    const createArea = document.createElement('div')
+    createArea.innerHTML = `<div style="margin-bottom:1rem"><textarea id="newPostContent" rows="3" style="width:100%" placeholder="What's happening?"></textarea><br/><button id="postBtn">Post</button></div>`
+    postsDiv.parentNode.insertBefore(createArea, postsDiv)
+
+    // add register toggle
+    const toggleBtn = document.createElement('button')
+    toggleBtn.type = 'button'
+    toggleBtn.textContent = 'Switch to Register'
+    toggleBtn.style.marginLeft = '8px'
+    loginForm.appendChild(toggleBtn)
+    let registerMode = false
+
+    toggleBtn.addEventListener('click', () => {
+      registerMode = !registerMode
+      toggleBtn.textContent = registerMode ? 'Switch to Login' : 'Switch to Register'
+      document.querySelector('#auth h2').textContent = registerMode ? 'Register' : 'Login'
+    })
+
+    function saveToken(t) { localStorage.setItem('vibe_token', t); tokenDiv.textContent = 'Token stored.' }
+    function getToken() { return localStorage.getItem('vibe_token') }
+
+    async function register(username, password) {
+      const res = await fetch('/auth/register', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      })
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}))
+        alert('Register failed: ' + (j?.error || res.status))
+        return false
+      }
+      return true
+    }
+
+    async function login(username, password) {
+      const res = await fetch('/auth/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      })
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}))
+        alert('Login failed: ' + (j?.error || res.status))
+        return
+      }
+      const j = await res.json()
+      saveToken(j.token)
+    }
+
+    async function createPost() {
+      const token = getToken()
+      if (!token) { alert('Please login to post'); return }
+      const content = document.getElementById('newPostContent').value
+      if (!content || content.length < 1 || content.length > 280) { alert('Content must be 1-280 chars'); return }
+      try {
+        const res = await fetch('/v1/posts', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ content }) })
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}))
+          alert('Post failed: ' + (j?.error || res.status))
+          return
+        }
+        document.getElementById('newPostContent').value = ''
+        await loadFeed()
+      } catch (err) { alert('Post failed') }
+    }
+
+    async function loadFeed() {
+      showFeed()
+      postsDiv.textContent = 'Loading posts…'
+      try {
+        const res = await fetch('/v1/feed')
+        if (!res.ok) throw new Error('feed fetch failed')
+        const j = await res.json()
+        renderPosts(j.posts || [])
+      } catch (err) {
+        postsDiv.textContent = 'Failed to load feed.'
+      }
+    }
+
+    function renderPosts(posts) {
+      if (posts.length === 0) { postsDiv.textContent = 'No posts yet.'; return }
+      postsDiv.innerHTML = ''
+      for (const p of posts) {
+        const el = document.createElement('div')
+        el.className = 'post'
+
+        // username clickable
+        const usernameEl = `<span class="link username" data-username="${escapeHtml(p.username || p.user_id)}">${escapeHtml(p.username || p.user_id)}</span>`
+
+        el.innerHTML = `<div>${escapeHtml(p.content)}</div>
+                        <div class="meta">by <strong>${usernameEl}</strong> • ${new Date(p.created_at).toLocaleString()} • <button class="likeBtn" data-id="${p.id}">❤️ <span class="count">${p.likes || 0}</span></button> <button class="replyBtn" data-id="${p.id}">Reply</button></div>
+                        <div class="replies" id="replies-${p.id}"></div>`
+
+        postsDiv.appendChild(el)
+
+        // attach event listeners
+        el.querySelector('.replyBtn').addEventListener('click', () => onReplyClick(p.id))
+        el.querySelector('.username').addEventListener('click', (ev) => {
+          const u = ev.target.getAttribute('data-username')
+          showProfile(u)
+        })
+        el.querySelector('.likeBtn').addEventListener('click', (ev) => onLikeClick(ev))
+
+        // preload replies for each post
+        loadRepliesForPost(p.id)
+      }
+    }
+
+    async function onLikeClick(ev) {
+      const btn = ev.currentTarget
+      const id = btn.getAttribute('data-id')
+      const token = getToken()
+      if (!token) { alert('Please login to like'); return }
+      try {
+        const res = await fetch(`/v1/posts/${id}/like`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({}) })
+        if (!res.ok) { const j = await res.json().catch(() => ({})); alert('Like failed: ' + (j?.error || res.status)); return }
+        const j = await res.json()
+        const countEl = btn.querySelector('.count')
+        if (countEl) countEl.textContent = j.likes || '0'
+      } catch (err) { alert('Like failed') }
+    }
+
+    async function loadRepliesForPost(postId) {
+      try {
+        const res = await fetch(`/v1/posts/${postId}`)
+        if (!res.ok) return
+        const j = await res.json()
+        const container = document.getElementById(`replies-${postId}`)
+        container.innerHTML = ''
+        for (const r of j.replies || []) {
+          const re = document.createElement('div')
+          re.className = 'reply'
+          re.innerHTML = `<div>${escapeHtml(r.content)}</div><div class="small">by <span class="link userlink" data-username="${escapeHtml(r.username || r.user_id)}">${escapeHtml(r.username || r.user_id)}</span> • ${new Date(r.created_at).toLocaleString()}</div>`
+          container.appendChild(re)
+          re.querySelector('.userlink').addEventListener('click', (ev) => showProfile(ev.target.getAttribute('data-username')))
+        }
+      } catch (err) {
+        // ignore
+      }
+    }
+
+    async function onReplyClick(postId) {
+      const token = getToken()
+      if (!token) { alert('Please login to reply'); return }
+      const content = prompt('Enter reply:')
+      if (!content) return
+      try {
+        const res = await fetch(`/v1/posts/${postId}/reply`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+          body: JSON.stringify({ content })
+        })
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}))
+          alert('Failed to reply: ' + (j?.error || res.status))
+          return
+        }
+        // reload replies under this post
+        await loadRepliesForPost(postId)
+      } catch (err) {
+        alert('Failed to reply')
+      }
+    }
+
+    async function showProfile(username) {
+      // hide feed
+      feedSection.style.display = 'none'
+      profileSection.style.display = 'block'
+      profileTitle.textContent = `Profile: ${username}`
+      profileDetails.textContent = 'Loading…'
+      profilePosts.innerHTML = ''
+
+      try {
+        const res = await fetch(`/v1/users/${username}`)
+        if (!res.ok) { profileDetails.textContent = 'User not found'; return }
+        const u = await res.json()
+        profileDetails.innerHTML = `ID: <code>${u.id}</code><br/>Username: <strong>${escapeHtml(u.username)}</strong><br/>Joined: ${new Date(u.created_at).toLocaleString()}`
+
+        const pr = await fetch(`/v1/users/${username}/posts`)
+        if (pr.ok) {
+          const j = await pr.json()
+          profilePosts.innerHTML = ''
+          for (const p of j.posts || []) {
+            const el = document.createElement('div')
+            el.className = 'post'
+            el.innerHTML = `<div>${escapeHtml(p.content)}</div><div class="meta">❤️ ${p.likes || 0} • ${new Date(p.created_at).toLocaleString()}</div>`
+            profilePosts.appendChild(el)
+          }
+        }
+      } catch (err) {
+        profileDetails.textContent = 'Failed to load profile'
+      }
+    }
+
+    function showFeed() {
+      profileSection.style.display = 'none'
+      feedSection.style.display = 'block'
+    }
+
+    backToFeedBtn.addEventListener('click', () => { showFeed(); loadFeed() })
+
+    function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])) }
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      const u = document.getElementById('username').value
+      const p = document.getElementById('password').value
+      if (registerMode) {
+        const ok = await register(u, p)
+        if (ok) {
+          // auto-login after successful register
+          await login(u, p)
+          await loadFeed()
+        }
+      } else {
+        await login(u, p)
+        await loadFeed()
+      }
+    })
+
+    document.getElementById('postBtn').addEventListener('click', createPost)
+    refreshBtn.addEventListener('click', loadFeed)
+
+    // initial load
+    loadFeed()
+  </script>
+</body>
+</html>

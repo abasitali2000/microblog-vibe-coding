@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+server.log.json
+server.log.md
+.vscode/
+.DS_Store
